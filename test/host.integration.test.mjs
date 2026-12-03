@@ -46,6 +46,18 @@ test("installed Magpie host: keyless login, isolated accounts, real wallet metad
         quota: Number(session) * 500000, used_quota: Number(session) * 1500000
       } });
     }
+    if (req.url === "/api/user/models") {
+      if (!session || req.headers["new-api-user"] !== session) return send({ success: false }, 401);
+      return send({ success: true, data: session === "123"
+        ? ["fixture-responses", "fixture-gemini"]
+        : ["fixture-messages", "fixture-gemini"] });
+    }
+    if (req.url === "/api/pricing") return send({ success: true, data: [
+      { model_name: "fixture-responses", enable_groups: ["core"], limit: { context: 10000 } },
+      { model_name: "fixture-messages", enable_groups: ["svip"], limit: { context: 10000 } },
+      { model_name: "fixture-gemini", enable_groups: ["core", "svip"], supported_endpoint_types: ["gemini", "responses"] },
+      { model_name: "pricing-never-granted", enable_groups: ["core"], supported_endpoint_types: ["gemini"] }
+    ] });
     if (req.url.startsWith("/api/token/")) {
       if (!session || req.headers["new-api-user"] !== session) return send({ success: false }, 401);
       return send({ success: true, data: { items: [{ id: Number(session), status: 1, key: `model-${session}`, unlimited_quota: true }], total: 1 } });
@@ -158,6 +170,7 @@ test("installed Magpie host: keyless login, isolated accounts, real wallet metad
   const providers = await rpc("providers");
   const models = providers.result.find(provider => provider.id === "agentrouter").models;
   assert.equal(models.some(model => model.id === "registry-only"), false);
+  assert.equal(models.some(model => model.id === "pricing-never-granted"), false, "the public price list cannot grant a model the account does not have");
   const corresponding = models.find(model => model.id === "fixture-responses");
   assert.deepEqual([corresponding.context, corresponding.input, corresponding.output], [10000, 8000, 2000]);
   assert.equal(corresponding.reasoning, true);

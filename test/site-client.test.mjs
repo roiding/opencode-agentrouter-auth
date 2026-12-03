@@ -46,6 +46,19 @@ test("account reads are read-only and reject another user's data", async () => {
   assert.doesNotMatch(JSON.stringify(h.calls.map(call => call.init.body)), /private-password/);
 });
 
+test("account model permissions use only the selected account's site identity", async () => {
+  const h = harness([json(["model-a", "model-b"]), json({ id: 124 })]);
+  const state = account({ userId: "123", session: "session=site-session" });
+  assert.deepEqual(await h.client.models(state), ["model-a", "model-b"]);
+  assert.equal(h.calls[0].url, "https://ps.air-outer.com/api/user/models");
+  assert.equal(h.calls[0].init.method, "GET");
+  assert.equal(h.calls[0].init.headers.get("new-api-user"), "123");
+  assert.equal(h.calls[0].init.headers.get("cookie"), "session=site-session");
+  assert.equal(h.calls[0].init.headers.has("authorization"), false);
+  await assert.rejects(h.client.models(account({ userId: "" })), /模型权限/);
+  assert.equal(h.client.models && h.calls.length, 1);
+});
+
 test("login profile acquisition enriches verified identity and retains any rotated site session", async () => {
   const h = harness([json({ id: 123, username: "site-alice", email: "alice@example.test" }, { "set-cookie": "session=rotated; HttpOnly" })]);
   const source = account({ userId: "123", session: "session=original", label: "display-alias" });

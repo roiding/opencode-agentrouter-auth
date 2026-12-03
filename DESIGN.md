@@ -145,6 +145,27 @@ by itself add models absent from the account's catalog. Do not invent a default
 model, context limit, quota, or permission. An explicit model API address must
 not be defeated by an unconditional loader baseURL.
 
+Availability has two separate sources. The anonymous `/api/pricing` response is
+the model universe and supplies `enable_groups`, endpoint declarations and
+other metadata. The authenticated `/api/user/models` response is the selected
+account's authoritative model permission list. Combine them by taking the
+pricing universe and retaining only IDs present in `/api/user/models`; this
+lets pricing describe an account-authorized model that discovery omitted, while
+never granting a pricing-only model. `/api/user/self`'s `group` is read with the
+same account identity for cross-checking and diagnostics, but group membership
+is not a substitute for the account permission list.
+
+The three site reads are independent. A pricing timeout or WAF block must not
+discard a successful permission read, and a permission failure must not discard
+pricing metadata. If `/api/user/models` is unavailable or malformed, automatic
+availability falls back to the authenticated `/v1/models` discovery result; no
+public group membership, cached model from another account or guessed permission
+may add models. An empty array is authoritative and grants no automatic models.
+Explicit `models.<name>` declarations remain manual overrides even when the
+automatic permission list omits them; the upstream still enforces their access.
+Every read must use only the selected account's site Cookie/access token and
+UID. API-key-only accounts have no site identity and do not read these routes.
+
 Each login method separates the site domain from the account's `endpointType`:
 `auto` (the backward-compatible default), `responses`, `chat`, `anthropic`, or
 `gemini`. A per-model SDK override wins over a manual account choice, then a

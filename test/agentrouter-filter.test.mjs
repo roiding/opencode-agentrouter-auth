@@ -111,6 +111,8 @@ test("model discovery still uses upstream catalog and never applies response-his
         reasoning_options: [{ type: "effort", values: ["low", "high"] }] },
       { model_name: "public-only", limit: { context: 999999 } }
     ] });
+    if (url.endsWith("/api/user/models")) return json({ success: true, data: null });
+    if (url.endsWith("/api/user/self")) return json({ success: true, data: null });
     return json({ data: [{ id: "account-model-a", context_length: 123456, supported_endpoint_types: ["openai"] }, { id: "account-model-b", supported_endpoint_types: ["anthropic"] }] });
   }, async () => {
     const hooks = await entry.server({}, { modelsRegistryPath: fileURLToPath(new URL("./fixtures/models.json", import.meta.url)) });
@@ -121,11 +123,12 @@ test("model discovery still uses upstream catalog and never applies response-his
     assert.deepEqual(Object.keys(models["account-model-a"].variants), ["low", "high"]);
     assert.equal(models["account-model-a"].capabilities.toolcall, false);
   });
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 4);
   assert.equal(calls[0].url, "https://relay.example/v1/models");
   assert.equal(calls[0].init.headers.get("authorization"), `Bearer ${auth.key}`);
   assert.equal(calls[1].url, "https://agentrouter.org/api/pricing");
   for (const name of ["authorization", "cookie", "new-api-user"]) assert.equal(calls[1].init.headers.get(name), null);
+  assert.deepEqual(calls.slice(2).map(call => new URL(call.url).pathname), ["/api/user/models", "/api/user/self"]);
 });
 
 test("opted-in check-in is a site login, returns daily outcomes and never filters or retries", async t => {

@@ -128,3 +128,28 @@ Endpoint selection interoperability (reviewed 2026-12-03 against Magpie
   original agent headers for a signed-in plugin, so passthrough only preserves
   what the host supplies. A model/group can return 503 "no available channel"
   independently of client authentication.
+
+Per-account model permission shapes (reviewed 2026-12-03, using only the
+specified Gemini-capable account `maodoulove19950815@gmail.com`; no credential
+was logged):
+
+- `GET /api/user/self` returns `{ success, data: { id, group, quota,
+  used_quota, ... } }`. Its numeric `id` is checked before any credential is
+  persisted, and `group` is retained only for cross-check/diagnostic context.
+- `GET /api/user/models` returns `{ success, data: ["model-id", ...] }` for the
+  account selected by its site Cookie/access token and `New-Api-User`. This
+  list is the authoritative per-account availability source. An empty array
+  means no automatic models; a non-array payload is not a grant.
+- `GET /api/pricing` returns one row per model with `model_name`,
+  `enable_groups`, `supported_endpoint_types`, `group_ratio` and price/limit
+  metadata. Some models are limited to groups the account does not belong to,
+  and advertised groups can overlap. It is therefore a universe and metadata
+  source, not proof of this account's permission.
+- `/v1/models` returns the account's discovered subset plus
+  `supported_endpoint_types`. Discovery can omit a model that
+  `/api/user/models` still authorizes, so the catalog uses the pricing
+  universe filtered by `/api/user/models` when that permission list is
+  available, and otherwise falls back to authenticated discovery.
+- The host's provider model export does not carry the plugin's `groups`
+  property through to its native model list. Keep `groups` as diagnostic
+  metadata; never treat it as a UI group or routing grant.

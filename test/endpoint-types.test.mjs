@@ -5,6 +5,7 @@ import { buildCatalog, NPMS } from "../lib/catalog.mjs";
 import { createProvider } from "../lib/provider.mjs";
 
 const account = (extra = {}) => ({ mode: "api-key", key: "fixture-key", site: "air", siteURL: "https://ps.air-outer.com", ...extra });
+const siteAccount = (extra = {}) => account({ mode: "github", session: "session=site", userId: "123", ...extra });
 const json = value => new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
 
 test("account endpoint choice overrides provider defaults and metadata, but not a model SDK override", () => {
@@ -144,4 +145,110 @@ test("automatic model discovery is not pinned to the plugin's injected OpenAI co
   const models = await hooks.provider.models({}, { auth: { type: "api", key: "fixture-key" } });
   assert.equal(models["native-google"].api.npm, NPMS.gemini);
   assert.equal(models["native-google"].api.url, "https://agentrouter.org/v1beta");
+});
+
+test("account model permissions filter the public universe and retain groups", async () => {
+  const calls = [];
+  const auth = saveAccount(siteAccount());
+  const hooks = await createProvider({}, {}, { loadRegistry: async () => ({}), fetchImpl: async (url, init) => {
+    calls.push({ url, init });
+    if (url.endsWith("/v1/models")) return json({ data: [{ id: "actual-a" }, { id: "actual-b" }, { id: "shared-metadata" }] });
+    if (url.endsWith("/api/pricing")) return json({ success: true, data: [
+      { model_name: "universe-core", supported_endpoint_types: ["openai"], enable_groups: ["core"] },
+      { model_name: "universe-default", supported_endpoint_types: ["openai"], enable_groups: ["default"] },
+      { model_name: "actual-b", enable_groups: ["core"], limit: { context: 555 } },
+      { model_name: "shared-metadata", enable_groups: ["default"], supported_endpoint_types: ["gemini"] },
+      { model_name: "public-only", enable_groups: ["core"] },
+      { model_name: "pricing-only-actual", enable_groups: ["svip"], limit: { context: 777 } }
+    ] });
+    if (url.endsWith("/api/user/models")) return json({ success: true, data: ["actual-a", "actual-b", "shared-metadata", "pricing-only-actual"] });
+    if (url.endsWith("/api/user/self")) return json({ success: true, data: { id: 123, group: "core" } });
+    throw new Error(`Unexpected URL ${url}`);
+  } });
+  const models = await hooks.provider.models({ models: {} }, { auth });
+  assert.deepEqual(Object.keys(models), ["actual-a", "actual-b", "shared-metadata", "pricing-only-actual"]);
+  assert.deepEqual(models["actual-b"].groups, ["core"]);
+  assert.deepEqual(models["shared-metadata"].groups, ["default"]);
+  assert.equal(models["shared-metadata"].api.npm, NPMS.gemini, "public metadata still enriches an account-authorized model");
+  assert.equal(models["pricing-only-actual"].limit.context, 777, "the price list supplies metadata for an account-authorized model absent from discovery");
+  for (const path of ["/api/user/models", "/api/user/self"]) {
+    const call = calls.find(call => call.url.endsWith(path));
+    assert.equal(call.init.headers.get("new-api-user"), "123");
+    assert.equal(call.init.headers.get("cookie"), "session=site");
+  }
+  const pricing = calls.find(call => call.url.endsWith("/api/pricing"));
+  for (const name of ["cookie", "new-api-user", "authorization"]) assert.equal(pricing.init.headers.get(name), null);
+});
+
+test("permission reads stay isolated per account and never grant another account's models", async () => {
+  const byUser = { "123": ["only-a"], "456": ["only-b"] };
+  const calls = [];
+  const hooks = await createProvider({}, {}, { loadRegistry: async () => ({}), fetchImpl: async (url, init) => {
+    const userId = init.headers.get("new-api-user");
+    calls.push({ url, userId });
+    if (url.endsWith("/v1/models")) return json({ data: [{ id: "only-a" }, { id: "only-b" }] });
+    if (url.endsWith("/api/pricing")) throw new Error("pricing unavailable");
+    if (url.endsWith("/api/user/models")) return json({ success: true, data: byUser[userId] });
+    if (url.endsWith("/api/user/self")) return json({ success: true, data: { id: Number(userId), group: "core" } });
+    throw new Error(`Unexpected URL ${url}`);
+  } });
+  const models = [];
+  for (const userId of ["123", "456"]) {
+    models.push(await hooks.provider.models({ models: {} },
+      { auth: saveAccount(siteAccount({ userId, key: `key-${userId}`, session: `session=site-${userId}` })) }));
+  }
+  assert.deepEqual(Object.keys(models[0]), ["only-a"]);
+  assert.deepEqual(Object.keys(models[1]), ["only-b"]);
+  for (const call of calls.filter(call => call.url.endsWith("/api/user/models"))) assert.ok(byUser[call.userId]);
+});
+
+test("public pricing and group metadata cannot grant models without the account permission list", async () => {
+  const calls = [];
+  const auth = saveAccount(siteAccount());
+  const hooks = await createProvider({}, {}, { loadRegistry: async () => ({}), fetchImpl: async (url, init) => {
+    calls.push({ url, init });
+    if (url.endsWith("/v1/models")) return json({ data: [{ id: "discovered", supported_endpoint_types: ["openai"] }] });
+    if (url.endsWith("/api/pricing")) return json({ success: true, data: [
+      { model_name: "same-group", enable_groups: ["core"], supported_endpoint_types: ["gemini"] },
+      { model_name: "no-group-list" }
+    ] });
+    if (url.endsWith("/api/user/models")) return json({ success: true, data: null });
+    if (url.endsWith("/api/user/self")) return json({ success: true, data: { id: 123, group: "core" } });
+    throw new Error(`Unexpected URL ${url}`);
+  } });
+  const models = await hooks.provider.models({ models: {} }, { auth });
+  assert.deepEqual(Object.keys(models), ["discovered"]);
+  assert.equal(models.discovered.api.npm, NPMS.responses);
+  const self = calls.find(call => call.url.endsWith("/api/user/self"));
+  assert.equal(self.init.headers.get("new-api-user"), "123");
+});
+
+test("an empty account permission list grants no automatic models", async () => {
+  const hooks = await createProvider({}, {}, { loadRegistry: async () => ({}), fetchImpl: async url => {
+    if (url.endsWith("/v1/models")) return json({ data: [{ id: "discovered" }] });
+    if (url.endsWith("/api/pricing")) return json({ success: true, data: [{ model_name: "discovered" }] });
+    if (url.endsWith("/api/user/models")) return json({ success: true, data: [] });
+    if (url.endsWith("/api/user/self")) return json({ success: true, data: { id: 123, group: "core" } });
+    throw new Error(`Unexpected URL ${url}`);
+  } });
+  const models = await hooks.provider.models({ models: {} }, { auth: saveAccount(siteAccount()) });
+  assert.deepEqual(Object.keys(models), []);
+});
+
+test("account permission list is authoritative and group metadata is retained", async () => {
+  const rows = [
+    { id: "group-a", enabled_groups: ["core"] },
+    { id: "group-b", enabled_groups: ["svip"] },
+    { id: "group-none" }
+  ];
+  const catalog = buildCatalog(rows, {}, account(), {}, rows);
+  assert.deepEqual(Object.keys(catalog), ["group-a", "group-b", "group-none"]);
+  const actual = buildCatalog(rows, {}, account(), {}, rows, {}, { models: ["group-b"], group: "core" });
+  assert.deepEqual(Object.keys(actual), ["group-b"], "the account's own permission list is authoritative");
+  assert.deepEqual(actual["group-b"].groups, ["svip"], "public group declarations stay as metadata");
+  const explicit = buildCatalog(rows, {}, { ...account(), apiBase: "https://relay.example/v1", endpointType: "responses" },
+    { models: { group_b: { id: "group-b" } } }, rows, {},
+    { models: ["group-a"], group: "core" });
+  assert.equal(explicit.group_b.api.id, "group-b", "an explicit model stays a manual override, not an inferred account grant");
+  assert.deepEqual(Object.keys(explicit), ["group-a", "group_b"], "automatic rows follow the account list; explicit aliases stay");
 });
