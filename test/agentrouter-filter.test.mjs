@@ -49,7 +49,7 @@ test("combined entry preserves provider identity and existing providers, with fi
   assert.equal(hooks.provider.id, "agentrouter");
   assert.deepEqual(hooks.auth.methods.map(method => method.type), ["api", "oauth", "oauth", "api", "api"]);
   assert.deepEqual(config.provider.agentrouter.models, {});
-  assert.deepEqual(hooks.auth.options.map(option => option.key), ["send-codex-headers", "conditional-history-filter"]);
+  assert.deepEqual(hooks.auth.options.map(option => option.key), ["pass-client-headers", "conditional-history-filter"]);
   assert.equal(typeof hooks.auth.usage, "function");
   assert.equal(typeof hooks.auth.checkin, "function");
 });

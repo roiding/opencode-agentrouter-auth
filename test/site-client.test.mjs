@@ -206,7 +206,7 @@ test("account custom headers override native defaults but cannot leak account cr
   }
 });
 
-test("model requests pass native headers through; codex identity only repairs Responses", () => {
+test("inference headers keep supported clients and use compatibility for everything else", () => {
   const state = account();
   const spoofed = inferenceHeaders(state, { "user-agent": "magpie/0.1.1813", "x-request": "kept" }, "responses");
   assert.equal(spoofed.get("user-agent"), "codex_cli_rs/0.101.0");
@@ -214,11 +214,23 @@ test("model requests pass native headers through; codex identity only repairs Re
   assert.equal(spoofed.get("x-request"), "kept");
   const genuine = inferenceHeaders(state, { "user-agent": "codex_cli_rs/0.99.0", originator: "codex_cli_rs" }, "responses");
   assert.equal(genuine.get("user-agent"), "codex_cli_rs/0.99.0");
-  const chat = inferenceHeaders(state, { "user-agent": "magpie/0.1.1813" }, "chat");
-  assert.equal(chat.get("user-agent"), "magpie/0.1.1813");
-  assert.equal(chat.has("originator"), false);
-  const disabled = inferenceHeaders(state, { "user-agent": "magpie/0.1.1813" }, "responses", false);
-  assert.equal(disabled.get("user-agent"), "magpie/0.1.1813");
+  for (const protocol of ["responses", "chat", "anthropic", "gemini"]) {
+    const native = inferenceHeaders(state, { "user-agent": "claude-cli/2.2.0 (external, cli)", "x-request": "kept" }, protocol);
+    assert.equal(native.get("user-agent"), "claude-cli/2.2.0 (external, cli)");
+    assert.equal(native.get("x-request"), "kept");
+    assert.equal(native.has("originator"), false);
+  }
+  const custom = inferenceHeaders(state, { "user-agent": "my-agent/3.0" }, "responses", false);
+  assert.equal(custom.get("user-agent"), "my-agent/3.0", "explicit passthrough keeps even an unsupported client");
+  const gemini = inferenceHeaders(state, { "user-agent": "GeminiCLI/0.1.0" }, "gemini");
+  assert.equal(gemini.get("user-agent"), "codex_cli_rs/0.101.0",
+    "a test or disabled passthrough uses the compatible identity, not a Google SDK identity");
+  assert.equal(gemini.get("x-goog-api-key"), "private-model-key");
+  const accountCustom = inferenceHeaders(account({ headers: "User-Agent: my-client" }), { "user-agent": "magpie/0.1.1813" }, "responses", true);
+  assert.equal(accountCustom.get("user-agent"), "my-client");
+});
+
+test("custom headers cannot override managed credentials", () => {
   const custom = inferenceHeaders(account({ headers: "User-Agent: my-client" }), { "user-agent": "magpie/0.1.1813" }, "responses");
   assert.equal(custom.get("user-agent"), "my-client");
 });

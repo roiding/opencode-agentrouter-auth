@@ -28,6 +28,12 @@ test("login UI has five modes, masks secrets and makes advanced fields condition
   for (const method of [github, linuxdo, token, api]) assert.ok(!method.prompts.some(prompt => prompt.key === "checkinEnabled"));
   for (const method of [github, linuxdo, api]) assert.ok(!method.prompts.some(prompt => ["password", "username", "accessToken", "cookie", "userId"].includes(prompt.key)));
   for (const method of hooks.auth.methods) assert.equal(method.prompts.find(prompt => prompt.key === "headers").when.key, "advanced");
+  for (const method of hooks.auth.methods) {
+    const endpoint = method.prompts.find(prompt => prompt.key === "endpointType");
+    assert.equal(endpoint.type, "select");
+    assert.equal(endpoint.when, undefined);
+    assert.deepEqual(endpoint.options.map(option => option.value), ["auto", "responses", "chat", "anthropic", "gemini"]);
+  }
   for (const method of [password, github, linuxdo, token]) assert.ok(!method.prompts.some(prompt => ["email", "label", "alias"].includes(prompt.key)),
     "do not offer a display-alias field when the host SDK cannot set a native alias");
   const email = api.prompts.find(prompt => prompt.key === "email");
@@ -115,7 +121,7 @@ test("all site login paths use the verified profile identity, not an old display
       assert.equal(pathname, "/api/token/");
       return json({ items: [key], total: 1 });
     } });
-    const inputs = { site: "org", email: "maodou38", username: "login@example.test", password: "site-secret", accessToken: "system-secret", userId: "123", handoff: way.endsWith("session") ? "session" : "code" };
+    const inputs = { site: "org", endpointType: "gemini", email: "maodou38", username: "login@example.test", password: "site-secret", accessToken: "system-secret", userId: "123", handoff: way.endsWith("session") ? "session" : "code" };
     const method = hooks.auth.methods[index];
     const authorized = await method.authorize(inputs);
     const callback = way.endsWith("session") ? '{"cookie":"session=verified","userId":"123"}'
@@ -128,6 +134,7 @@ test("all site login paths use the verified profile identity, not an old display
     assert.equal(account.email, email);
     assert.equal(account.label, "maodou38", "retain in-flight legacy remarks only as non-identity information");
     assert.equal(account.username, "verified-site-name");
+    assert.equal(account.endpointType, "gemini");
     assert.equal(calls.filter(call => call.pathname === "/api/user/self").length, 1, "session and access-token paths already read the profile");
     assert.equal(calls.filter(call => call.pathname === "/api/token/").length, 1);
   });
@@ -225,7 +232,7 @@ test("missing quota and WAF failures remain unknown, never password-login fallba
 });
 
 test("daily login is deduplicated, scoped to the account and persisted without invalidating inference", async () => {
-  let auth = stored(), calls = 0;
+  let auth = stored({ endpointType: "gemini" }), calls = 0;
   let now = Date.parse("2026-10-28T08:00:00Z");
   const writes = [];
   const hooks = await createProvider({ client: { auth: { set: async value => { writes.push(value); auth = value.body; } } } }, {}, {
@@ -237,6 +244,7 @@ test("daily login is deduplicated, scoped to the account and persisted without i
   assert.equal(calls, 1);
   assert.equal(writes[0].path.id, "agentrouter");
   assert.equal(readAccount(auth).session, "session=fresh");
+  assert.equal(readAccount(auth).endpointType, "gemini");
   assert.equal(auth.access, "model-secret");
   assert.equal(results[0].signIn, undefined);
   assert.equal((await hooks.auth.checkin(async () => auth, {})).outcome, "done");
@@ -269,7 +277,7 @@ test("model catalog honors account permissions, per-model protocols and explicit
   assert.equal(out.friendly.api.npm, "@ai-sdk/openai-compatible");
   assert.equal(out.friendly.api.url, "https://custom.example/prefix");
   assert.equal(out.friendly.limit.context, 1234);
-  assert.equal(out["messages-model"].api.npm, "@ai-sdk/anthropic");
+  assert.equal(out["messages-model"].api.npm, "@ai-sdk/openai");
   assert.equal(out["messages-model"].api.url, "https://ps.air-outer.com/v1");
   assert.equal(out["google-model"].api.url, "https://ps.air-outer.com/v1beta");
   assert.equal(out["google-model"].limit.context, 0);

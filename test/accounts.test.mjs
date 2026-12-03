@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { accountCapabilities, assertSameUser, beijingDay, protocolBase, readAccount, saveAccount, withSiteIdentity } from "../lib/accounts.mjs";
+import { accountCapabilities, assertSameUser, beijingDay, endpointChoice, inferenceBase, protocolBase, readAccount, saveAccount, withSiteIdentity } from "../lib/accounts.mjs";
 
 const account = (extra = {}) => ({
   schema: 2, provider: "agentrouter", mode: "password", site: "air",
@@ -60,6 +60,43 @@ test("protocol base paths do not accumulate versions", () => {
   assert.equal(protocolBase("https://ps.air-outer.com/"), "https://ps.air-outer.com/v1");
   assert.equal(protocolBase("https://ps.air-outer.com/v1", "gemini"), "https://ps.air-outer.com/v1beta");
   assert.equal(protocolBase("https://ps.air-outer.com/v1beta", "anthropic"), "https://ps.air-outer.com/v1");
+});
+
+test("endpoint types persist across account formats and refresh without changing identity", () => {
+  for (const endpointType of ["auto", "responses", "chat", "anthropic", "gemini"]) {
+    assert.equal(endpointChoice(endpointType), endpointType);
+    const auth = saveAccount(account({ endpointType }));
+    assert.equal(readAccount(auth).endpointType, endpointType);
+    const refreshed = saveAccount({ ...readAccount(auth), session: "session=renewed" }, auth);
+    assert.equal(readAccount(refreshed).endpointType, endpointType);
+    assert.equal(refreshed.accountId, auth.accountId);
+    assert.equal(refreshed.uid, auth.uid);
+    for (const fields of [{ endpointType }, { metadata: { endpointType } }]) {
+      assert.equal(readAccount({ type: "api", key: "fixture", ...fields }).endpointType, endpointType);
+    }
+  }
+  assert.equal(readAccount({ type: "api", key: "fixture" }).endpointType, "auto");
+  const legacy = saveAccount(account());
+  const state = JSON.parse(legacy.refresh);
+  delete state.endpointType;
+  legacy.refresh = JSON.stringify(state);
+  assert.equal(readAccount(legacy).endpointType, "auto");
+  assert.throws(() => readAccount({ type: "api", key: "fixture", metadata: { endpointType: "unsupported" } }), /端点/);
+  assert.throws(() => saveAccount(account({ endpointType: "unsupported" })), /端点/);
+});
+
+test("shared inference bases adapt protocol versions but retain custom prefixes", () => {
+  for (const field of ["apiBase", "api"]) {
+    for (const version of ["v1", "v1beta"]) {
+      const base = `https://relay.example/prefix/${version}/`;
+      const state = account(field === "apiBase" ? { apiBase: base } : {});
+      const explicit = field === "api" ? { api: base } : {};
+      assert.equal(inferenceBase(state, explicit, "gemini"), "https://relay.example/prefix/v1beta");
+      assert.equal(inferenceBase(state, explicit, "responses"), "https://relay.example/prefix/v1");
+    }
+  }
+  assert.equal(inferenceBase(account({ apiBase: "https://relay.example/custom/" }), {}, "gemini"), "https://relay.example/custom");
+  assert.equal(inferenceBase(account(), {}, "gemini"), "https://ps.air-outer.com/v1beta");
 });
 
 test("UID validation prevents cross-account session replacement", () => {

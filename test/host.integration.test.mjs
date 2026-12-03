@@ -53,7 +53,7 @@ test("installed Magpie host: keyless login, isolated accounts, real wallet metad
     if (req.url === "/v1/models") return send({ data: [
       { id: "fixture-responses", supported_endpoint_types: ["responses"], context_length: 10000 },
       { id: "fixture-messages", supported_endpoint_types: ["anthropic"], context_length: 10000 },
-      { id: "fixture-gemini", supported_endpoint_types: ["gemini"], context_length: 10000 },
+      { id: "fixture-gemini", supported_endpoint_types: ["gemini", "responses"], context_length: 10000 },
       { id: "gpt-fixture-exact", supported_endpoint_types: ["responses"] }
     ] });
     if (req.url === "/v1/responses") {
@@ -70,6 +70,11 @@ test("installed Magpie host: keyless login, isolated accounts, real wallet metad
     if (req.url === "/v1/messages") {
       res.writeHead(200, { "content-type": "text/event-stream" });
       return res.end(frame({ type: "message_stop" }, "message_stop"));
+    }
+    if (req.url === "/v1beta/models/fixture-gemini:streamGenerateContent?alt=sse") {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      return res.end(frame({ candidates: [{ index: 0, content: { role: "model", parts: [{ text: "gemini-safe-result" }] }, finishReason: "STOP" }],
+        usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 } }));
     }
     send({ error: { message: "Unexpected fixture path" } }, 404);
   });
@@ -122,7 +127,7 @@ test("installed Magpie host: keyless login, isolated accounts, real wallet metad
   assert.equal(init.result.plugins[0].error, undefined);
   const firstPrompt = await rpc("prompt", { provider: "agentrouter", method: 0 });
   assert.equal(firstPrompt.result.prompt.key, "site");
-  const answers = { site: "air", checkinEnabled: "no", username: "alice", password: "test-password", advanced: "no" };
+  const answers = { site: "air", endpointType: "auto", checkinEnabled: "no", username: "alice", password: "test-password", advanced: "no" };
   const filled = {}, asked = [];
   while (true) {
     const { result } = await rpc("prompt", { provider: "agentrouter", method: 0, inputs: filled });
@@ -132,7 +137,7 @@ test("installed Magpie host: keyless login, isolated accounts, real wallet metad
     assert.ok(Object.hasOwn(answers, result.prompt.key), "Unexpected additional credential question");
     filled[result.prompt.key] = answers[result.prompt.key];
   }
-  assert.deepEqual(asked, ["site", "checkinEnabled", "username", "password", "advanced"]);
+  assert.deepEqual(asked, ["site", "endpointType", "checkinEnabled", "username", "password", "advanced"]);
   const login = async (username, site, email = "same-label") => (await rpc("apiKey", { provider: "agentrouter", method: 0, inputs: {
     site, email, username, password: "test-password", checkinEnabled: "no", advanced: "no"
   } })).result;
@@ -161,6 +166,11 @@ test("installed Magpie host: keyless login, isolated accounts, real wallet metad
   const original = models.find(model => model.id === "gpt-fixture-exact");
   assert.deepEqual([original.context, original.input, original.output], [100000, 88000, 10000]);
   assert.deepEqual(original.variants, ["none", "high"]);
+  const gemini = models.find(model => model.id === "fixture-gemini");
+  assert.equal(gemini.npm, "@ai-sdk/google");
+  assert.equal(gemini.url, "https://ps.air-outer.com/v1beta");
+  assert.deepEqual(gemini.also ?? [], []);
+  assert.equal(models.find(model => model.id === "fixture-messages").npm, "@ai-sdk/openai");
   const usage = await rpc("usage", { provider: "agentrouter", account: alice.account, proxy: "direct" });
   assert.equal(usage.result.user, "", "wallet results must not replace the real-email identity or its native alias");
   assert.equal(usage.result.windows[0].balance, null);
@@ -203,4 +213,25 @@ test("installed Magpie host: keyless login, isolated accounts, real wallet metad
   assert.equal(cleanup.errorCode, "different_azure");
   assert.equal(cleanup.removed, 1);
   assert.doesNotMatch(JSON.stringify(events.filter(event => event.event === "log")), /test-password|private-history|model-123|session=s123/);
+  const geminiLogin = await rpc("apiKey", { provider: "agentrouter", method: 4, key: "gemini-fixture-key",
+    inputs: { site: "air", endpointType: "gemini", email: "gemini@example.test", advanced: "no" } });
+  assert.equal(geminiLogin.result.ok, true);
+  const geminiAuth = JSON.parse(await readFile(authPath, "utf8"))[geminiLogin.result.account];
+  assert.equal(geminiAuth.metadata.endpointType, "gemini");
+  const geminiBody = JSON.stringify({ contents: [{ role: "model", parts: [{ text: "keep", thoughtSignature: "fixture-signature" }] }] });
+  const geminiResponse = await rpc("fetch", { provider: "agentrouter", account: geminiLogin.result.account, model: "fixture-gemini", npm: "@ai-sdk/google",
+    method: "POST", url: "https://agentrouter.org/v1beta/models/fixture-gemini:streamGenerateContent?alt=sse",
+    body: Buffer.from(geminiBody).toString("base64"), proxy: "direct" });
+  assert.equal(geminiResponse.events.find(event => event.event === "head").status, 200);
+  const geminiText = geminiResponse.events.filter(event => event.event === "chunk").map(event => Buffer.from(event.data, "base64").toString()).join("");
+  assert.match(geminiText, /gemini-safe-result/);
+  assert.match(geminiText, /usageMetadata/);
+  const geminiRequest = requests.find(request => request.path.includes(":streamGenerateContent"));
+  assert.equal(geminiRequest.headers["x-goog-api-key"], "gemini-fixture-key");
+  assert.equal(geminiRequest.headers["user-agent"], "codex_cli_rs/0.101.0");
+  assert.equal(geminiRequest.headers.originator, "codex_cli_rs");
+  assert.equal(geminiRequest.headers["x-test-upstream-origin"], "https://ps.air-outer.com");
+  assert.equal(geminiRequest.headers.authorization, undefined);
+  assert.equal(geminiRequest.headers.cookie, undefined);
+  assert.equal(geminiRequest.body, geminiBody);
 });

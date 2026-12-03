@@ -145,6 +145,22 @@ by itself add models absent from the account's catalog. Do not invent a default
 model, context limit, quota, or permission. An explicit model API address must
 not be defeated by an unconditional loader baseURL.
 
+Each login method separates the site domain from the account's `endpointType`:
+`auto` (the backward-compatible default), `responses`, `chat`, `anthropic`, or
+`gemini`. A per-model SDK override wins over a manual account choice, then a
+provider SDK override, then discovered/pricing endpoint declarations. The
+choice is retained through session refreshes without changing account identity.
+In auto, an advertised Gemini endpoint uses Magpie's native Gemini conversion;
+all other models default to Responses. Export `also` only when explicitly
+configured, so the gateway cannot silently route those models to another API.
+Shared versioned bases adapt `/v1` and `/v1beta` to the outgoing protocol;
+explicit per-model bases remain exact. Discovery continues to use the OpenAI
+model-list format and Bearer auth, regardless of the inference protocol.
+Explicit `pass-client-headers` preserves the headers the host supplies for a
+normal request. It cannot restore headers the host dropped. Discovery and
+recognizable model tests use the compatibility identity independently of that
+option. Never change the protocol or body just to alter the client identity.
+
 Resolve model metadata per field: user declarations, authenticated discovery,
 provider public metadata, corresponding registry, exact manufacturer model,
 conservative family consensus, then host fallback. Keep total context, input

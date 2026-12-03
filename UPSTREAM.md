@@ -104,3 +104,27 @@ Allowance-window behavior (reviewed 2026-10-30 against installed Magpie
 This package is self-contained: all runtime sources, tests and documentation
 live at the repository root. Update this record whenever an external reference
 informs a behavioral decision, and keep attribution for adapted MIT code.
+
+Endpoint selection interoperability (reviewed 2026-12-03 against Magpie
+0.1.5480, commit `327231fdca3c14a93242bed0817ea9aa0452729c`):
+
+- The host exports each model's `api.npm` and `api.url`, plus `also` as a list of
+  alternative AI SDK packages. An arbitrary `endpoints` property is not exported
+  to the native gateway. The plugin exports `also` only when configured.
+  `internal/provider/plugins.go` maps `@ai-sdk/google` to Magpie's native
+  Gemini conversion and passes a Gemini body and `streamGenerateContent`
+  URL to the plugin. The plugin does not need its own converter.
+- Plain API-key login keeps prompt answers in `metadata`; OAuth-envelope login
+  keeps the plugin's serialized refresh state. The endpoint selector is read
+  from both formats and defaults old records to `auto` without rewriting them.
+- The isolated host fixture covers prompt ordering, exported Gemini SDK/base,
+  API-key choice persistence, Gemini SSE routing and auth.
+  It uses loopback responses, not live AgentRouter credentials or paid models.
+- Live probe on 2026-12-03 (no account key in logs): AgentRouter answered a
+  bare or Google/Gemini-SDK client identity with `401 unauthorized client
+  detected`, while `codex_cli_rs` passed the client gate. Its Gemini route
+  therefore accepts a real caller identity but not a native Gemini SDK user
+  agent. The gateway's `userAgentFor` and `PassesUserAgent` do not guarantee the
+  original agent headers for a signed-in plugin, so passthrough only preserves
+  what the host supplies. A model/group can return 503 "no available channel"
+  independently of client authentication.
