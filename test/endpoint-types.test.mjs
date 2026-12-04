@@ -100,19 +100,34 @@ test("API-key metadata drives Gemini discovery, routing and auth without changin
   });
 });
 
-test("explicit client passthrough preserves real requests while marked model tests use compatibility", async () => {
+test("only direct model probes without a caller or user-agent use compatibility headers", async () => {
   const calls = [];
-  const hooks = await createProvider({ magpie: { option: (provider, name) => name === "pass-client-headers" } }, {}, {
+  let pass;
+  const hooks = await createProvider({ magpie: { option: () => pass } }, {}, {
     fetchImpl: async (url, init) => { calls.push(init.headers); return json({ ok: true }); }
   });
   const loaded = await hooks.auth.loader(async () => saveAccount(account()), {});
   const url = "https://ps.air-outer.com/v1/responses";
-  const fallback = { "x-magpie-fallback": "1", "user-agent": "magpie/0.1.5480" };
-  await loaded.fetch(url, { headers: { ...fallback, "x-magpie-caller-agent": "claude" } });
-  await loaded.fetch(url, { headers: { "user-agent": "custom-agent/1.0", originator: "custom" } });
+  const fallback = { "x-magpie-fallback": "1" };
+  const client = { "user-agent": "custom-agent/1.0", originator: "custom", "x-codex-turn-metadata": "fixture-turn", "x-session-id": "fixture-session" };
+  const send = (headers, target = url) => loaded.fetch(target, { method: "POST", headers });
+  await send(client);
+  await send({ ...fallback, ...client });
+  await send({ ...fallback, "user-agent": "magpie/0.1.5619" });
+  await send({ ...fallback, "x-magpie-caller-agent": "claude" });
+  await send(fallback, "https://ps.air-outer.com/v1beta/models/fixture:streamGenerateContent");
+  await send(fallback);
+  pass = false;
+  await send(client);
+  await send(fallback);
   await loaded.fetch(url, { headers: fallback });
-  assert.deepEqual(calls.map(headers => headers.get("user-agent")), ["magpie/0.1.5480", "custom-agent/1.0", "codex_cli_rs/0.101.0"]);
-  assert.deepEqual(calls.map(headers => headers.get("originator")), [null, "custom", "codex_cli_rs"]);
+  assert.deepEqual(calls.map(headers => headers.get("user-agent")), [
+    "custom-agent/1.0", "custom-agent/1.0", "magpie/0.1.5619", null, null, "codex_cli_rs/0.101.0", null, "codex_cli_rs/0.101.0", null
+  ]);
+  assert.deepEqual(calls.map(headers => headers.get("originator")), ["custom", "custom", null, null, null, "codex_cli_rs", null, "codex_cli_rs", null]);
+  assert.equal(calls[0].get("x-codex-turn-metadata"), "fixture-turn");
+  assert.equal(calls[6].get("x-codex-turn-metadata"), null);
+  assert.equal(calls[6].get("x-session-id"), "fixture-session");
 });
 
 test("explicit per-model Gemini bases and aliases remain exact for Request inputs", async () => {

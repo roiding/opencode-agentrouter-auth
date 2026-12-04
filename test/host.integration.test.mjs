@@ -234,6 +234,7 @@ test("installed Magpie host: keyless login, isolated accounts, real wallet metad
   const geminiBody = JSON.stringify({ contents: [{ role: "model", parts: [{ text: "keep", thoughtSignature: "fixture-signature" }] }] });
   const geminiResponse = await rpc("fetch", { provider: "agentrouter", account: geminiLogin.result.account, model: "fixture-gemini", npm: "@ai-sdk/google",
     method: "POST", url: "https://agentrouter.org/v1beta/models/fixture-gemini:streamGenerateContent?alt=sse",
+    headers: { "user-agent": "claude-cli/0.0.0 (loopback fixture)", "x-app": "cli", "x-magpie-fallback": "1", "x-magpie-caller-agent": "claude" },
     body: Buffer.from(geminiBody).toString("base64"), proxy: "direct" });
   assert.equal(geminiResponse.events.find(event => event.event === "head").status, 200);
   const geminiText = geminiResponse.events.filter(event => event.event === "chunk").map(event => Buffer.from(event.data, "base64").toString()).join("");
@@ -241,8 +242,10 @@ test("installed Magpie host: keyless login, isolated accounts, real wallet metad
   assert.match(geminiText, /usageMetadata/);
   const geminiRequest = requests.find(request => request.path.includes(":streamGenerateContent"));
   assert.equal(geminiRequest.headers["x-goog-api-key"], "gemini-fixture-key");
-  assert.equal(geminiRequest.headers["user-agent"], "codex_cli_rs/0.101.0");
-  assert.equal(geminiRequest.headers.originator, "codex_cli_rs");
+  assert.equal(geminiRequest.headers["user-agent"], "claude-cli/0.0.0 (loopback fixture)");
+  assert.equal(geminiRequest.headers["x-app"], "cli");
+  assert.equal(geminiRequest.headers.originator, undefined);
+  assert.equal(geminiRequest.headers["x-magpie-fallback"], undefined);
   assert.equal(geminiRequest.headers["x-test-upstream-origin"], "https://ps.air-outer.com");
   assert.equal(geminiRequest.headers.authorization, undefined);
   assert.equal(geminiRequest.headers.cookie, undefined);

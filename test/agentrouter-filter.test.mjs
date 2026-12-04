@@ -50,6 +50,7 @@ test("combined entry preserves provider identity and existing providers, with fi
   assert.deepEqual(hooks.auth.methods.map(method => method.type), ["api", "oauth", "oauth", "api", "api"]);
   assert.deepEqual(config.provider.agentrouter.models, {});
   assert.deepEqual(hooks.auth.options.map(option => option.key), ["pass-client-headers", "conditional-history-filter"]);
+  assert.equal(hooks.auth.options[0].default, true);
   assert.equal(typeof hooks.auth.usage, "function");
   assert.equal(typeof hooks.auth.checkin, "function");
 });
@@ -72,7 +73,7 @@ test("combined loader keeps account/header/session auth and filters only the mod
     const headers = {};
     await hooks["chat.headers"]({ model: { providerID: "agentrouter" }, sessionID: "same-session" }, { headers });
     const request = new Request("https://relay.example/v1/responses", {
-      method: "POST", body: raw, headers: { "x-request": "kept", "x-session-id": headers["x-session-id"] }
+      method: "POST", body: raw, headers: { "x-request": "kept", "x-session-id": headers["x-session-id"], "user-agent": "client-fixture/1.0", originator: "client-fixture" }
     });
     const response = await loaded.fetch(request, { headers: { "x-extra": "also-kept" } });
     const text = await response.text();
@@ -89,8 +90,8 @@ test("combined loader keeps account/header/session auth and filters only the mod
     assert.equal(call.url, "https://relay.example/v1/responses");
     assert.equal(call.body.model, history.model);
     assert.equal(call.init.headers.get("authorization"), `Bearer ${auth.key}`);
-    assert.equal(call.init.headers.get("user-agent"), "codex_cli_rs/0.101.0");
-    assert.equal(call.init.headers.get("originator"), "codex_cli_rs");
+    assert.equal(call.init.headers.get("user-agent"), "client-fixture/1.0");
+    assert.equal(call.init.headers.get("originator"), "client-fixture");
     assert.equal(call.init.headers.get("x-account"), "custom");
     assert.equal(call.init.headers.get("x-request"), "kept");
     assert.equal(call.init.headers.get("x-extra"), "also-kept");

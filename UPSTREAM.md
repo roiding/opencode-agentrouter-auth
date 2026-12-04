@@ -153,3 +153,17 @@ was logged):
 - The host's provider model export does not carry the plugin's `groups`
   property through to its native model list. Keep `groups` as diagnostic
   metadata; never treat it as a UI group or routing grant.
+
+Client headers and probes (Magpie 0.1.5619, commit
+`af318c9c83c8df6e196b65271e5c03eac3fba824`):
+
+- `internal/provider/requestheaders.go` and `Provider.Sign` apply a provider's
+  `passHeaders` allowlist before plugin transport. The gateway fixture verifies
+  original headers through Responses account failover and native Gemini
+  conversion, using loopback with mock credentials.
+- `internal/provider/test.go` sends direct plugin probes with the queue
+  fallback flag, without the User-Agent that `forwardOnce` adds to regular
+  traffic. `translated_probe.go` sends a Gemini model probe through normal
+  gateway forwarding without a dedicated test flag. `test_as.go` excludes
+  sign-ins, including plugin providers, from native test-as menus. The
+  gateway fixture exercises both probe paths without calling AgentRouter.

@@ -33,18 +33,33 @@ test("installed Magpie gateway: native names, aliases and account failover witho
     for await (const chunk of req) chunks.push(chunk);
     const body = Buffer.concat(chunks).toString();
     const send = (data, status = 200) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(data)); };
-    if (req.url === "/v1/models") return send({ data: [{ id: "native-route-test", supported_endpoint_types: ["responses"],
-      limit: { context: 10000, input: 9000, output: 1000 }, reasoning: true,
-      reasoning_options: [{ type: "effort", values: ["low", "high", "xhigh"] }] }] });
+    if (req.url === "/v1/models") return send({ data: [
+      { id: "native-route-test", supported_endpoint_types: ["responses"],
+        limit: { context: 10000, input: 9000, output: 1000 }, reasoning: true,
+        reasoning_options: [{ type: "effort", values: ["low", "high", "xhigh"] }] },
+      { id: "native-gemini-test", supported_endpoint_types: ["gemini"] }
+    ] });
+    if (req.url === "/api/user/models") {
+      const id = req.headers["new-api-user"];
+      if (!["123", "456"].includes(id) || req.headers.cookie !== `session=s${id}`) return send({ success: false }, 401);
+      return send({ success: true, data: id === "123" ? ["native-route-test"] : ["native-route-test", "native-gemini-test"] });
+    }
     if (req.url === "/api/user/self") {
       const id = req.headers["new-api-user"];
       if (!["123", "456"].includes(id) || req.headers.cookie !== `session=s${id}`) return send({ success: false }, 401);
       const username = id === "123" ? "alice" : "bob";
       return send({ success: true, data: { id: Number(id), username, email: `${username}@example.test`, quota: 50000000 } });
     }
+    if (req.url === "/v1beta/models/native-gemini-test:streamGenerateContent?alt=sse") {
+      calls.push({ headers: req.headers, body });
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      return res.end(`data: ${JSON.stringify({ candidates: [{ index: 0, content: { role: "model", parts: [{ text: "gemini-probe-ok" }] }, finishReason: "STOP" }] })}\n\n`);
+    }
     if (req.url !== "/v1/responses") return send({ error: { message: "Unexpected fixture path" } }, 404);
     calls.push({ headers: req.headers, body });
-    if (req.headers.authorization === "Bearer revoked-after-discovery") return send({ error: { type: "authentication_error", code: "invalid_api_key", message: "Key rejected" } }, 401);
+    if (req.headers.authorization === "Bearer revoked-after-discovery" && JSON.parse(body).max_output_tokens !== 16) {
+      return send({ error: { type: "authentication_error", code: "invalid_api_key", message: "Key rejected" } }, 401);
+    }
     if (!resourceFailed && JSON.parse(body).input?.some?.(item => item.encrypted_content === "fixture-private-history")) {
       resourceFailed = true;
       return send({ error: {
@@ -118,18 +133,35 @@ test("installed Magpie gateway: native names, aliases and account failover witho
   // Refresh it just as a normal plugin login/list operation does.
   const cli = args => new Promise((resolve, reject) => {
     const list = spawn(binary, args, { cwd: directory, env, stdio: ["ignore", "pipe", "pipe"] });
-    let text = "";
+    let text = "", stderr = "";
     list.stdout.on("data", chunk => { text += chunk; });
-    list.stderr.on("data", chunk => { text += chunk; });
+    list.stderr.on("data", chunk => { stderr += chunk; });
     const timer = setTimeout(() => list.kill("SIGTERM"), 15000);
     list.on("error", error => { clearTimeout(timer); reject(error); });
     list.on("close", async code => {
       clearTimeout(timer);
       if (code === 0) resolve(text);
-      else reject(new Error(text + "\nHost: " + await readFile(hostLog, "utf8").catch(() => "")));
+      else reject(new Error(text + stderr + "\nHost: " + await readFile(hostLog, "utf8").catch(() => "")));
     });
   });
   await cli(["plugin", "add", root.replace(/\/+$/, "")]);
+  child = spawn(binary, ["serve"], { cwd: directory, env, stdio: ["ignore", "pipe", "pipe"] });
+  child.stdout.on("data", chunk => { output += chunk; });
+  child.stderr.on("data", chunk => { output += chunk; });
+  const base = `http://127.0.0.1:${port}`;
+  let ready = false, lastModels;
+  const until = Date.now() + 20000;
+  while (Date.now() < until) {
+    if (child.exitCode !== null) throw new Error(`Isolated gateway exited: ${output}`);
+    try {
+      const response = await fetch(base + "/v1/models", { headers: { authorization: "Bearer isolated-test-gateway" }, signal: AbortSignal.timeout(1500) });
+      const models = await response.json();
+      lastModels = models;
+      if (models.data?.some(model => model.id === "agentrouter/native-route-test")) { ready = true; break; }
+    } catch {}
+    await pause(150);
+  }
+  assert.equal(ready, true, output + "\nLast model list: " + JSON.stringify(lastModels));
   const discovered = await cli(["plugin", "--json"]);
   assert.match(discovered, /native-route-test/);
   assert.doesNotMatch(discovered, /registry-only/);
@@ -144,7 +176,8 @@ test("installed Magpie gateway: native names, aliases and account failover witho
   await cli(["accounts", "alias", "agentrouter", "alice@example.test", "roiding"]);
   assert.deepEqual(await accountNames(), canonicalNames);
   const renamedProviders = JSON.parse(await readFile(path.join(config, "providers.json"), "utf8"));
-  assert.deepEqual(renamedProviders.providers.find(provider => provider.id === "agentrouter").accountNames, {
+  const savedProvider = renamedProviders.providers.find(provider => provider.id === "agentrouter");
+  assert.deepEqual(savedProvider.accountNames, {
     "alice@example.test": "roiding", "bob@example.test": "maodou38"
   });
   const namedQuotas = JSON.parse(await cli(["quota", "--json"]));
@@ -154,32 +187,18 @@ test("installed Magpie gateway: native names, aliases and account failover witho
   ]);
   assert.equal(await readFile(path.join(config, "plugin-auth.json"), "utf8"), authBeforeRename,
     "native renaming changes display aliases, not real email identities, UIDs or account slots");
-  child = spawn(binary, ["serve"], { cwd: directory, env, stdio: ["ignore", "pipe", "pipe"] });
-  child.stdout.on("data", chunk => { output += chunk; });
-  child.stderr.on("data", chunk => { output += chunk; });
-  const base = `http://127.0.0.1:${port}`;
-  let ready = false, lastModels;
-  const until = Date.now() + 20000;
-  while (Date.now() < until) {
-    if (child.exitCode !== null) throw new Error(`Isolated gateway exited: ${output}`);
-    try {
-      const response = await fetch(base + "/v1/models", { headers: { authorization: "Bearer isolated-test-gateway" }, signal: AbortSignal.timeout(1500) });
-      if (response.status === 401 || response.status === 403) throw new Error("Gateway authorization failed in the isolated test.");
-      const models = await response.json();
-      lastModels = models;
-      if (models.data?.some(model => model.id === "agentrouter/native-route-test")) { ready = true; break; }
-    } catch {}
-    await pause(150);
-  }
-  assert.equal(ready, true, output + "\nLast model list: " + JSON.stringify(lastModels));
+  const clientHeaders = { "user-agent": "codex_cli_rs/0.0.0 (loopback fixture)", originator: "fixture-codex", "x-codex-turn-metadata": "fixture-turn" };
+  savedProvider.passHeaders = Object.keys(clientHeaders);
+  await writeFile(path.join(config, "providers.json"), JSON.stringify(renamedProviders));
   const response = await fetch(base + "/v1/responses", {
-    method: "POST", headers: { authorization: "Bearer isolated-test-gateway", "content-type": "application/json" },
+    method: "POST", headers: { authorization: "Bearer isolated-test-gateway", "content-type": "application/json", ...clientHeaders },
     body: JSON.stringify({ model: "agentrouter/native-route-test", input: "local fixture only", stream: false, reasoning: { effort: "xhigh" } }), signal: AbortSignal.timeout(12000)
   });
   const result = await response.text();
   assert.equal(response.status, 200, result + "\n" + output);
   assert.match(result, /native-failover-ok/);
   assert.deepEqual(calls.map(call => call.headers.authorization), ["Bearer revoked-after-discovery", "Bearer working-account"]);
+  for (const call of calls) for (const [name, value] of Object.entries(clientHeaders)) assert.equal(call.headers[name], value, name);
   assert.ok(calls.every(call => JSON.parse(call.body).model === "native-route-test"));
   assert.ok(calls.every(call => JSON.parse(call.body).reasoning?.effort === "xhigh"));
   assert.deepEqual(calls.map(call => call.headers["x-test-upstream-origin"]), ["https://ps.air-outer.com", "https://agentrouter.org"]);
@@ -247,6 +266,28 @@ test("installed Magpie gateway: native names, aliases and account failover witho
   assert.equal(rebound.store, false);
   assert.deepEqual(rebound.include, []);
   assert.deepEqual(rebound.input, [{ type: "message", role: "user", content: "local session fixture only" }]);
+  const beforeGemini = calls.length;
+  const gemini = await fetch(base + "/v1/responses", {
+    method: "POST", headers: { authorization: "Bearer isolated-test-gateway", "content-type": "application/json", ...clientHeaders },
+    body: JSON.stringify({ model: "agentrouter/native-gemini-test", input: "local Gemini fixture only", stream: false }), signal: AbortSignal.timeout(12000)
+  });
+  const geminiText = await gemini.text();
+  assert.equal(gemini.status, 200, geminiText + "\n" + output);
+  assert.match(geminiText, /gemini-probe-ok/);
+  assert.equal(calls.length, beforeGemini + 1);
+  const geminiCall = calls.at(-1);
+  for (const [name, value] of Object.entries(clientHeaders)) assert.equal(geminiCall.headers[name], value, name);
+  assert.equal(geminiCall.headers["x-goog-api-key"], "working-account");
+  assert.equal(geminiCall.headers.authorization, undefined);
+  await cli(["provider", "test", "agentrouter", "native-route-test"]);
+  const responsesProbe = calls.at(-1);
+  assert.equal(responsesProbe.headers["user-agent"], "codex_cli_rs/0.101.0");
+  assert.equal(responsesProbe.headers.originator, "codex_cli_rs");
+  await cli(["provider", "test", "agentrouter", "native-gemini-test"]);
+  const geminiProbe = calls.at(-1);
+  assert.equal(geminiProbe.headers["x-goog-api-key"], "working-account");
+  assert.match(geminiProbe.headers["user-agent"], /^magpie\//);
+  assert.equal(geminiProbe.headers.originator, undefined);
   if (checkSseIdle) {
     // The native gateway holds lead events for up to four minutes. Comments
     // do not reset Codex's five-minute EVENT idle clock: test the real path,

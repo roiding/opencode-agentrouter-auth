@@ -177,10 +177,15 @@ configured, so the gateway cannot silently route those models to another API.
 Shared versioned bases adapt `/v1` and `/v1beta` to the outgoing protocol;
 explicit per-model bases remain exact. Discovery continues to use the OpenAI
 model-list format and Bearer auth, regardless of the inference protocol.
-Explicit `pass-client-headers` preserves the headers the host supplies for a
-normal request. It cannot restore headers the host dropped. Discovery and
-recognizable model tests use the compatibility identity independently of that
-option. Never change the protocol or body just to alter the client identity.
+`pass-client-headers` defaults on and preserves the headers the host supplies.
+Off omits client identity headers rather than inserting a test identity. The
+host must supply the original headers through its provider-level `passHeaders`
+allowlist. Discovery and direct model probes use compatibility independently
+of that option. A direct Magpie probe has `X-Magpie-Fallback: 1` but no caller
+or User-Agent; regular gateway forwarding always sets a User-Agent, including
+on queue fallback. Translated Gemini probes have no separate marker, so leave
+their headers alone rather than guessing from their body. Never change the
+protocol or body just to alter the client identity.
 
 Resolve model metadata per field: user declarations, authenticated discovery,
 provider public metadata, corresponding registry, exact manufacturer model,
